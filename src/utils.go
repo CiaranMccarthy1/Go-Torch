@@ -3,10 +3,16 @@ package gotorch
 import "math"
 
 func Transpose(t *Tensor) *Tensor {
+	if len(t.Shape) != 2 {
+		panic("Transpose expects a 2D tensor; use TransposeLastTwo/Permute for higher ranks")
+	}
 	rows, cols := t.Shape[0], t.Shape[1]
 	backend := resolveBackend(t)
 	out := backend.Transpose(t.ensureStorage(), rows, cols)
-	return newTensorFromStorage(out, []int{cols, rows}, t.ReqGrad, backend)
+	res := newTensorFromStorage(out, []int{cols, rows}, t.ReqGrad, backend)
+	res.Op = TransposeOp{}
+	res.Parents = []*Tensor{t}
+	return res
 }
 
 func ClipGradNorm(tensors []*Tensor, maxNorm float32) float32 {
@@ -56,4 +62,15 @@ func ClipGradNorm(tensors []*Tensor, maxNorm float32) float32 {
 	}
 
 	return norm
+}
+
+// ZeroGradAll clears gradients on every tensor in the list.
+// Like PyTorch, gradients accumulate across Backward() calls, so call this
+// (or the optimizer's ZeroGrad) at the start of each training iteration.
+func ZeroGradAll(tensors []*Tensor) {
+	for _, t := range tensors {
+		if t != nil {
+			t.ZeroGrad()
+		}
+	}
 }

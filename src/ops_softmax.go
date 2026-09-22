@@ -2,6 +2,66 @@ package gotorch
 
 import "math"
 
+type SoftmaxOp struct {
+	Dim int
+}
+
+func (op SoftmaxOp) Backward(t *Tensor) {
+	input := t.Parents[0]
+	if !input.ReqGrad || t.gradStorage == nil {
+		return
+	}
+	backend := resolveBackend(input, t)
+	inputGrad := input.ensureGradStorage(shapeSize(input.Shape))
+	grad := backend.SoftmaxBackward(input.ensureStorage(), t.gradStorage, input.Shape, op.Dim)
+	backend.AddInPlace(inputGrad, grad)
+}
+
+// Softmax applies the softmax function along dim (default: last dimension).
+// Negative dims count from the end, e.g. -1 is the last dimension.
+func Softmax(t *Tensor, dim ...int) *Tensor {
+	d := -1
+	if len(dim) > 0 {
+		d = dim[0]
+	}
+	backend := resolveBackend(t)
+	out := backend.SoftmaxForward(t.ensureStorage(), t.Shape, d)
+	res := newTensorFromStorage(out, append([]int(nil), t.Shape...), t.ReqGrad, backend)
+	res.Op = SoftmaxOp{Dim: d}
+	res.Parents = []*Tensor{t}
+	return res
+}
+
+type LogSoftmaxOp struct {
+	Dim int
+}
+
+func (op LogSoftmaxOp) Backward(t *Tensor) {
+	input := t.Parents[0]
+	if !input.ReqGrad || t.gradStorage == nil {
+		return
+	}
+	backend := resolveBackend(input, t)
+	inputGrad := input.ensureGradStorage(shapeSize(input.Shape))
+	grad := backend.LogSoftmaxBackward(input.ensureStorage(), t.gradStorage, input.Shape, op.Dim)
+	backend.AddInPlace(inputGrad, grad)
+}
+
+// LogSoftmax applies log-softmax along dim (default: last dimension).
+// Prefer this over Softmax followed by log for numerical stability.
+func LogSoftmax(t *Tensor, dim ...int) *Tensor {
+	d := -1
+	if len(dim) > 0 {
+		d = dim[0]
+	}
+	backend := resolveBackend(t)
+	out := backend.LogSoftmaxForward(t.ensureStorage(), t.Shape, d)
+	res := newTensorFromStorage(out, append([]int(nil), t.Shape...), t.ReqGrad, backend)
+	res.Op = LogSoftmaxOp{Dim: d}
+	res.Parents = []*Tensor{t}
+	return res
+}
+
 type HSNode struct {
 	ID     int
 	Weight *Tensor

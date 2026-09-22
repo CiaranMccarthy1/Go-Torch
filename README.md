@@ -32,8 +32,20 @@ scaffolded behind an availability guard — `NewWebGPUBackend()` returns
 a clear error explaining the Dawn/wgpu-native bridge requirement, so the 
 pure-Go build stays clean.
 
-Operations implemented: Matrix Multiplication (forward + backward), 
-Transpose, ReLU, Embeddings, Hierarchical Softmax.
+Operations implemented: Matrix Multiplication (2D + broadcast batched,
+forward + backward), Transpose, Permute, Reshape/Flatten/Squeeze/
+Unsqueeze/Expand views, ReLU, Tanh, Sigmoid, GELU, SiLU, LeakyReLU,
+Softmax, LogSoftmax, Add/Sub/Mul/Div with NumPy broadcasting, Scale,
+Pow/Sqrt/Exp/Log, Embeddings, Hierarchical Softmax, Sum/Mean reductions
+(including SumAll/MeanAll scalars), CrossEntropyLoss, MSELoss,
+BCEWithLogitsLoss, LayerNorm, BatchNorm, GroupNorm, Dropout, SGD (with
+momentum) and Adam optimizers, Step/Exponential/Cosine/Warmup LR
+schedulers.
+
+Higher-level building blocks: `Module` interface with `Sequential`,
+`Linear`, `Embedding`, `LayerNorm`/`BatchNorm`/`GroupNorm`/`Dropout`
+modules, scaled dot-product + multi-head attention, `TransformerBlock`,
+and binary model save/load (`SaveModule`/`LoadModule`).
 
 ## Performance
 
