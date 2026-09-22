@@ -87,6 +87,10 @@ unit assertions:
 
 ```bash
 go test ./...
+
+go test -bench . ./tests
+
+go test -race ./tests
 ```
 
 ## Installation
