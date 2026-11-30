@@ -3,8 +3,10 @@ package gotorch
 import (
 	"encoding/binary"
 	"fmt"
+	"io"
 	"math"
 	"os"
+	"path/filepath"
 )
 
 // Module is a parameterized layer with train/eval modes.
@@ -196,116 +198,150 @@ func (m *FuncModule) Parameters() []*Tensor {
 
 var modelMagic = []byte{'G', 'T', 'R', '1'}
 
-// SaveParams writes parameters to path in row-major float32 LE.
+// SaveParams atomically replaces path with parameters in row-major float32 LE.
 func SaveParams(path string, params []*Tensor) error {
-	f, err := os.Create(path)
+	f, err := os.CreateTemp(filepath.Dir(path), ".gotorch-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+
+	if uint64(len(params)) > math.MaxUint32 {
+		return fmt.Errorf("too many parameters")
+	}
+	if _, err := f.Write(modelMagic); err != nil {
+		return err
+	}
+	if err := binary.Write(f, binary.LittleEndian, uint32(len(params))); err != nil {
+		return err
+	}
+	for i, p := range params {
+		n, err := checkpointParamSize(p)
+		if err != nil {
+			return fmt.Errorf("param %d: %w", i, err)
+		}
+		data := p.Data()
+		if len(data) != n {
+			return fmt.Errorf("param %d has %d values, want %d", i, len(data), n)
+		}
+		header := make([]uint32, len(p.Shape)+2)
+		header[0] = uint32(len(p.Shape))
+		for j, dim := range p.Shape {
+			header[j+1] = uint32(dim)
+		}
+		header[len(header)-1] = uint32(n)
+		if err := binary.Write(f, binary.LittleEndian, header); err != nil {
+			return err
+		}
+		if err := binary.Write(f, binary.LittleEndian, data); err != nil {
+			return err
+		}
+	}
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
+}
+
+func checkpointParamSize(p *Tensor) (int, error) {
+	if p == nil {
+		return 0, fmt.Errorf("nil parameter")
+	}
+	if uint64(len(p.Shape)) > math.MaxUint32 {
+		return 0, fmt.Errorf("rank exceeds checkpoint format")
+	}
+	size := uint64(1)
+	for _, dim := range p.Shape {
+		if dim < 0 || uint64(dim) > math.MaxUint32 {
+			return 0, fmt.Errorf("invalid checkpoint shape %v", p.Shape)
+		}
+		size *= uint64(dim)
+		if size > math.MaxUint32 || size > uint64(math.MaxInt/4) {
+			return 0, fmt.Errorf("checkpoint parameter too large: %v", p.Shape)
+		}
+	}
+	return int(size), nil
+}
+
+// LoadParams replaces parameter storage only after the entire file is validated.
+func LoadParams(path string, params []*Tensor) error {
+	f, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 
-	buf := make([]byte, 4)
-	if _, err := f.Write(modelMagic); err != nil {
-		return err
+	var magic [4]byte
+	if _, err := io.ReadFull(f, magic[:]); err != nil {
+		return fmt.Errorf("read checkpoint magic: %w", err)
 	}
-	binary.LittleEndian.PutUint32(buf, uint32(len(params)))
-	if _, err := f.Write(buf); err != nil {
-		return err
-	}
-	for i, p := range params {
-		if p == nil {
-			return fmt.Errorf("param %d is nil", i)
-		}
-		data := p.Data()
-		binary.LittleEndian.PutUint32(buf, uint32(len(p.Shape)))
-		if _, err := f.Write(buf); err != nil {
-			return err
-		}
-		for _, d := range p.Shape {
-			binary.LittleEndian.PutUint32(buf, uint32(d))
-			if _, err := f.Write(buf); err != nil {
-				return err
-			}
-		}
-		binary.LittleEndian.PutUint32(buf, uint32(len(data)))
-		if _, err := f.Write(buf); err != nil {
-			return err
-		}
-		raw := make([]byte, 4*len(data))
-		for j, v := range data {
-			binary.LittleEndian.PutUint32(raw[j*4:], math.Float32bits(v))
-		}
-		if _, err := f.Write(raw); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// LoadParams reads parameters from path, validating count and shapes.
-func LoadParams(path string, params []*Tensor) error {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	off := 0
-	need := func(n int) []byte {
-		if off+n > len(raw) {
-			return nil
-		}
-		b := raw[off : off+n]
-		off += n
-		return b
-	}
-
-	if magic := need(4); magic == nil || string(magic) != string(modelMagic) {
+	if string(magic[:]) != string(modelMagic) {
 		return fmt.Errorf("not a go-torch model file")
 	}
-	countBytes := need(4)
-	if countBytes == nil {
-		return fmt.Errorf("truncated model file")
+	readUint32 := func() (uint32, error) {
+		var buf [4]byte
+		_, err := io.ReadFull(f, buf[:])
+		return binary.LittleEndian.Uint32(buf[:]), err
 	}
-	count := int(binary.LittleEndian.Uint32(countBytes))
-	if count != len(params) {
+	count, err := readUint32()
+	if err != nil {
+		return fmt.Errorf("read parameter count: %w", err)
+	}
+	if uint64(count) != uint64(len(params)) {
 		return fmt.Errorf("param count mismatch: file has %d, model has %d", count, len(params))
 	}
+	values := make([][]float32, len(params))
 	for i, p := range params {
-		rb := need(4)
-		if rb == nil {
-			return fmt.Errorf("truncated model file at param %d", i)
+		n, err := checkpointParamSize(p)
+		if err != nil {
+			return fmt.Errorf("param %d: %w", i, err)
 		}
-		rank := int(binary.LittleEndian.Uint32(rb))
-		shape := make([]int, rank)
-		for d := 0; d < rank; d++ {
-			db := need(4)
-			if db == nil {
-				return fmt.Errorf("truncated model file at param %d shape", i)
+		rank, err := readUint32()
+		if err != nil {
+			return fmt.Errorf("read param %d rank: %w", i, err)
+		}
+		if uint64(rank) != uint64(len(p.Shape)) {
+			return fmt.Errorf("param %d rank mismatch: file has %d, model has %d", i, rank, len(p.Shape))
+		}
+		for d, want := range p.Shape {
+			dim, err := readUint32()
+			if err != nil {
+				return fmt.Errorf("read param %d dimension %d: %w", i, d, err)
 			}
-			shape[d] = int(binary.LittleEndian.Uint32(db))
-		}
-		if len(shape) != len(p.Shape) {
-			return fmt.Errorf("param %d rank mismatch: file %v vs model %v", i, shape, p.Shape)
-		}
-		for d := range shape {
-			if shape[d] != p.Shape[d] {
-				return fmt.Errorf("param %d shape mismatch: file %v vs model %v", i, shape, p.Shape)
+			if dim != uint32(want) {
+				return fmt.Errorf("param %d dimension %d mismatch: file has %d, model has %d", i, d, dim, want)
 			}
 		}
-		lb := need(4)
-		if lb == nil {
-			return fmt.Errorf("truncated model file at param %d data", i)
+		count, err := readUint32()
+		if err != nil {
+			return fmt.Errorf("read param %d value count: %w", i, err)
 		}
-		n := int(binary.LittleEndian.Uint32(lb))
-		db := need(4 * n)
-		if db == nil {
-			return fmt.Errorf("truncated model file at param %d values", i)
+		if count != uint32(n) {
+			return fmt.Errorf("param %d value count mismatch: file has %d, model has %d", i, count, n)
 		}
-		data := make([]float32, n)
-		for j := range data {
-			data[j] = math.Float32frombits(binary.LittleEndian.Uint32(db[j*4:]))
+		values[i] = make([]float32, n)
+		if err := binary.Read(f, binary.LittleEndian, values[i]); err != nil {
+			return fmt.Errorf("read param %d values: %w", i, err)
 		}
-		storage := p.ensureBackend().CopyToDevice(data)
-		p.storage = storage
+	}
+	var extra [1]byte
+	if _, err := io.ReadFull(f, extra[:]); err != io.EOF {
+		if err != nil {
+			return fmt.Errorf("check end of checkpoint: %w", err)
+		}
+		return fmt.Errorf("unexpected trailing checkpoint data")
+	}
+
+	storages := make([]TensorStorage, len(params))
+	for i, p := range params {
+		storages[i] = resolveBackend(p).CopyToDevice(values[i])
+	}
+	for i, p := range params {
+		p.storage = storages[i]
 	}
 	return nil
 }

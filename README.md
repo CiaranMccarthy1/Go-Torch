@@ -4,8 +4,7 @@ A zero-dependency reverse-mode autograd engine and tensor library built
 from scratch in Go, with a storage-first backend architecture and 
 cache-aware concurrent matrix operations.
 
-## What makes this interesting
-
+## What makes this interesting                                                                  
 Most deep learning frameworks delegate the hard parts to C extensions. 
 Go-Torch implements the full autograd graph, gradient accumulation, and 
 backend dispatch entirely in pure Go — no cgo, no bindings. The 

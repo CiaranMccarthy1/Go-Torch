@@ -1,6 +1,8 @@
 package gotorch_test
 
 import (
+	"bytes"
+	"encoding/binary"
 	"math"
 	"os"
 	"path/filepath"
@@ -851,4 +853,108 @@ func TestTransformerBlock(t *testing.T) {
 	a := blk.Forward(x).Data()
 	b := blk.Forward(x).Data()
 	requireCloseSlice(t, "block eval determinism", a, b, 1e-6)
+}
+
+func TestLayerNormAffineTraining(t *testing.T) {
+	ln := gotorch.NewLayerNorm([]int{2})
+	x := gotorch.NewTensor([]float32{1, 3}, []int{1, 2}, false)
+	out := ln.Forward(x)
+	out.SetGrad([]float32{2, 3})
+	out.Backward()
+
+	den := float32(math.Sqrt(1 + 1e-5))
+	requireCloseSlice(t, "weight gradient", ln.Weight.Grad(), []float32{-2 / den, 3 / den}, 1e-6)
+	requireCloseSlice(t, "bias gradient", ln.Bias.Grad(), []float32{2, 3}, 1e-6)
+	gotorch.NewSGD(ln.Parameters(), 0.1).Step()
+	requireCloseSlice(t, "trained weight", ln.Weight.Data(), []float32{1 + 0.2/den, 1 - 0.3/den}, 1e-6)
+	requireCloseSlice(t, "trained bias", ln.Bias.Data(), []float32{-0.2, -0.3}, 1e-6)
+}
+
+func TestLayerNormRejectsWrongTrailingShape(t *testing.T) {
+	ln := gotorch.NewLayerNorm([]int{3})
+	x := gotorch.NewTensor(nil, []int{3, 1}, false)
+	defer func() {
+		if recover() == nil {
+			t.Fatal("expected LayerNorm to reject trailing dimension 1")
+		}
+	}()
+	ln.Forward(x)
+}
+
+func TestCheckpointFailedSavePreservesFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "model.gtr")
+	p := gotorch.NewTensor([]float32{7}, []int{1}, true)
+	if err := gotorch.SaveParams(path, []*gotorch.Tensor{p}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gotorch.SaveParams(path, []*gotorch.Tensor{p, nil}); err == nil {
+		t.Fatal("expected invalid parameter to fail saving")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("failed save changed the existing checkpoint")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("failed save left temporary files: %v", entries)
+	}
+	dst := gotorch.NewTensor(nil, []int{1}, true)
+	if err := gotorch.LoadParams(path, []*gotorch.Tensor{dst}); err != nil {
+		t.Fatal(err)
+	}
+	requireCloseSlice(t, "preserved value", dst.Data(), []float32{7}, 0)
+}
+
+func TestCheckpointFailedLoadPreservesParameters(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "model.gtr")
+	saved := []*gotorch.Tensor{
+		gotorch.NewTensor([]float32{10}, []int{1}, true),
+		gotorch.NewTensor([]float32{20}, []int{1}, true),
+	}
+	if err := gotorch.SaveParams(path, saved); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Each rank-one, single-value record is 16 bytes.
+	second := 8 + 16
+	wrongRank := bytes.Clone(raw)
+	binary.LittleEndian.PutUint32(wrongRank[second:], math.MaxUint32)
+	wrongCount := bytes.Clone(raw[:len(raw)-4])
+	binary.LittleEndian.PutUint32(wrongCount[second+8:], 0)
+	for name, payload := range map[string][]byte{
+		"truncated values":  raw[:len(raw)-1],
+		"oversized rank":    wrongRank,
+		"wrong value count": wrongCount,
+		"trailing data":     append(bytes.Clone(raw), 0),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := os.WriteFile(path, payload, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			dst := []*gotorch.Tensor{
+				gotorch.NewTensor([]float32{1}, []int{1}, true),
+				gotorch.NewTensor([]float32{2}, []int{1}, true),
+			}
+			if err := gotorch.LoadParams(path, dst); err == nil {
+				t.Fatal("expected malformed checkpoint to fail loading")
+			}
+			requireCloseSlice(t, "first parameter", dst[0].Data(), []float32{1}, 0)
+			requireCloseSlice(t, "second parameter", dst[1].Data(), []float32{2}, 0)
+		})
+	}
 }

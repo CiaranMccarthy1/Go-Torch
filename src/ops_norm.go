@@ -1,6 +1,9 @@
 package gotorch
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 // meanKeep reduces a single dim with keepDim=true so results stay broadcastable.
 func meanKeep(t *Tensor, dim int) *Tensor {
@@ -20,10 +23,12 @@ type LayerNorm struct {
 
 // NewLayerNorm creates a LayerNorm with weight=1, bias=0.
 func NewLayerNorm(normalizedShape []int) *LayerNorm {
+	weight := Ones(normalizedShape)
+	weight.ReqGrad = true
 	return &LayerNorm{
 		BaseModule:      NewBaseModule(),
-		Weight:          Ones(normalizedShape),
-		Bias:            Zeros(normalizedShape),
+		Weight:          weight,
+		Bias:            NewTensor(nil, normalizedShape, true),
 		NormalizedShape: append([]int(nil), normalizedShape...),
 		Eps:             1e-5,
 	}
@@ -31,8 +36,9 @@ func NewLayerNorm(normalizedShape []int) *LayerNorm {
 
 func (ln *LayerNorm) Forward(x *Tensor) *Tensor {
 	inner := shapeSize(ln.NormalizedShape)
-	if shapeSize(x.Shape)%inner != 0 {
-		panic(fmt.Sprintf("LayerNorm: shape %v not divisible by normalized %v", x.Shape, ln.NormalizedShape))
+	offset := len(x.Shape) - len(ln.NormalizedShape)
+	if offset < 0 || !slices.Equal(x.Shape[offset:], ln.NormalizedShape) || inner <= 0 {
+		panic(fmt.Sprintf("LayerNorm: expected trailing shape %v, got %v", ln.NormalizedShape, x.Shape))
 	}
 	outer := shapeSize(x.Shape) / inner
 	eps := ln.Eps
