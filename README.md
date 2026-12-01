@@ -1,61 +1,45 @@
 # Go-Torch — Deep Learning Framework in Go
 
-A zero-dependency reverse-mode autograd engine and tensor library built 
-from scratch in Go, with a storage-first backend architecture and 
-cache-aware concurrent matrix operations.
-
-## What makes this interesting                                                                  
-Most deep learning frameworks delegate the hard parts to C extensions. 
-Go-Torch implements the full autograd graph, gradient accumulation, and 
-backend dispatch entirely in pure Go — no cgo, no bindings. The 
-storage-first backend interface decouples tensor data from compute, 
-making it possible to swap CPU for WebGPU or any future accelerator 
-without changing operation signatures. Cache-aware block MatMul with 
-row/column partitioned goroutines reduces write contention on the 
-backward pass, which is where naive implementations typically collapse 
-under load.
+A reverse-mode autograd engine and tensor library in pure Go. The default
+native backend has no external dependencies; a real WebGPU backend swaps in
+behind a build tag without changing any operation signature.
 
 ## Architecture
 
-`Tensor` wraps a `TensorStorage` struct rather than raw slices, keeping 
-data and gradient memory in the same allocation unit. Host access is 
-explicit via `Data()` and `Grad()`, and gradient injection from external 
-sources uses `SetGrad(...)` — a deliberate boundary that makes the 
-forward/backward interface unambiguous.
+`Tensor` wraps a `TensorStorage` struct rather than raw slices. Host access
+is explicit (`Data()`, `Grad()`, `SetGrad(...)`). All compute dispatches
+through a backend interface:
 
-The backend interface owns all compute: `MatMul`, `Transpose`, `ReLU`, 
-`Embed`, in-place accumulation, and the Adam optimiser step all dispatch 
-through it. The CPU backend uses block-tiled loops with partitioned 
-goroutines to improve L1/L2 cache locality. A WebGPU backend is 
-scaffolded behind an availability guard — `NewWebGPUBackend()` returns 
-a clear error explaining the Dawn/wgpu-native bridge requirement, so the 
-pure-Go build stays clean.
+- **`NativeBackend`** (default): block-tiled MatMul with partitioned
+  goroutines for cache locality; pure standard library.
+- **`WebGPUBackend`** (`-tags wgpu`, on [gogpu/wgpu](https://github.com/gogpu/wgpu)):
+  GPU-resident storage with WGSL shaders for MatMul, Transpose, ReLU, Embed,
+  in-place accumulation and Adam; other ops fall back to host.
+  `NewWebGPUBackendAuto()` picks an adapter (`GOGPU_GRAPHICS_API` selects
+  Vulkan/DX12/Metal/GL); `SetDefaultBackend(...)` switches the framework over.
 
-Operations implemented: Matrix Multiplication (2D + broadcast batched,
-forward + backward), Transpose, Permute, Reshape/Flatten/Squeeze/
-Unsqueeze/Expand views, ReLU, Tanh, Sigmoid, GELU, SiLU, LeakyReLU,
-Softmax, LogSoftmax, Add/Sub/Mul/Div with NumPy broadcasting, Scale,
-Pow/Sqrt/Exp/Log, Embeddings, Hierarchical Softmax, Sum/Mean reductions
-(including SumAll/MeanAll scalars), CrossEntropyLoss, MSELoss,
-BCEWithLogitsLoss, LayerNorm, BatchNorm, GroupNorm, Dropout, SGD (with
-momentum) and Adam optimizers, Step/Exponential/Cosine/Warmup LR
-schedulers.
+**Ops:** MatMul (2D + broadcast batched), Transpose, Permute,
+Reshape/Flatten/Squeeze/Unsqueeze/Expand, ReLU, Tanh, Sigmoid, GELU, SiLU,
+LeakyReLU, Softmax, LogSoftmax, Add/Sub/Mul/Div with NumPy broadcasting,
+Scale, Pow/Sqrt/Exp/Log, Embeddings, Hierarchical Softmax, Sum/Mean
+reductions, CrossEntropy/MSE/BCEWithLogits losses, LayerNorm (trainable
+affine), BatchNorm, GroupNorm, Dropout, `ClipGradNorm`, SGD (+momentum),
+Adam, Step/Exponential/Cosine/LinearWarmup schedulers.
 
-Higher-level building blocks: `Module` interface with `Sequential`,
-`Linear`, `Embedding`, `LayerNorm`/`BatchNorm`/`GroupNorm`/`Dropout`
-modules, scaled dot-product + multi-head attention, `TransformerBlock`,
-and binary model save/load (`SaveModule`/`LoadModule`).
+**Modules:** `Sequential`, `Linear`, `Embedding`, norms, `Dropout`,
+multi-head attention, `TransformerBlock`, and crash-safe binary
+save/load (`SaveModule`/`LoadModule`).
 
 ## Performance
 
-Benchmarks run on CPU backend (`go test ./src -run ^$ -bench BenchmarkMatMul -benchmem`):
+Native backend, i7-1165G7 (`go test ./tests -run ^$ -bench BenchmarkMatMul -benchmem`):
 
 | Operation | Size | ns/op | B/op | allocs/op |
 |---|---|---:|---:|---:|
-| MatMul Forward | 128×128×128 | 571,642 | 131,876 | 25 |
-| MatMul Forward | 256×256×256 | 3,830,848 | 525,060 | 25 |
-| MatMul Backward | 128×128×128 | 1,982,238 | 461,009 | 74 |
-| MatMul Backward | 256×256×256 | 12,856,377 | 1,842,733 | 74 |
+| MatMul Forward | 128×128×128 | 356,929 | 131,858 | 26 |
+| MatMul Forward | 256×256×256 | 2,495,021 | 525,076 | 26 |
+| MatMul Backward | 128×128×128 | 1,157,415 | 460,949 | 75 |
+| MatMul Backward | 256×256×256 | 8,081,391 | 1,840,792 | 75 |
 
 ## Usage
 
@@ -80,27 +64,19 @@ func main() {
 }
 ```
 
-More complete examples in `examples/`.
+More examples in `examples/`.
 
-## Test Coverage
+## Tests
 
-Gradient correctness is validated against finite differences, not just 
-unit assertions:
-
-- `TestMatMulBackwardFiniteDifference` — gradient parity with numerical 
-  approximation
-- `TestMatMulForwardMatchesNaive` — numerical parity with reference impl
-- `TestReLUForwardBackward` — backend-dispatched activation and gradient 
-  flow
-- `TestEmbeddingForwardBackward` — embedding gather and weight gradient 
-  accumulation
-- `TestDefaultBackend` — backend selection regression
+Gradients are validated against finite differences, not just unit
+assertions. Coverage: matmul/softmax/broadcast/loss gradient checks, op
+suites (activations, reductions, norms, attention, `TransformerBlock`),
+optimizer/scheduler convergence, an end-to-end classifier, checkpoint
+atomicity, `ClipGradNorm`, and the WebGPU suite (CPU parity, shader ops).
 
 ```bash
-go test ./...
-
-go test -bench . ./tests
-
+go test ./...          # native
+go test -tags wgpu ./tests   # WebGPU backend
 go test -race ./tests
 ```
 
@@ -110,6 +86,4 @@ go test -race ./tests
 go get github.com/CiaranMccarthy1/go-torch
 ```
 
-## Stack
-
-Go 1.21+ · Pure standard library · No cgo · No external dependencies
+Go 1.25+ · Native backend: pure standard library · WebGPU optional via `-tags wgpu`
