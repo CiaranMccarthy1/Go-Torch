@@ -273,6 +273,13 @@ func (op MSELossOp) Backward(t *Tensor) {
 	}
 }
 
+func binaryLogitLoss(score, target float64) float64 {
+	if score >= 0 {
+		return score*(1-target) + math.Log1p(math.Exp(-score))
+	}
+	return -score*target + math.Log1p(math.Exp(score))
+}
+
 // BCEWithLogitsLossOp is the numerically stable sigmoid + binary cross-entropy.
 type BCEWithLogitsLossOp struct {
 	Reduction string
@@ -295,13 +302,7 @@ func BCEWithLogitsLoss(logits, targets *Tensor, reduction ...string) *Tensor {
 	perElem := make([]float32, len(x))
 	var total float32
 	for i := range x {
-		var v float64
-		if x[i] >= 0 {
-			v = float64(x[i]) - float64(x[i]*z[i]) + math.Log1p(math.Exp(float64(-x[i])))
-		} else {
-			v = -float64(x[i]*z[i]) + math.Log1p(math.Exp(float64(x[i])))
-		}
-		perElem[i] = float32(v)
+		perElem[i] = float32(binaryLogitLoss(float64(x[i]), float64(z[i])))
 		total += perElem[i]
 	}
 

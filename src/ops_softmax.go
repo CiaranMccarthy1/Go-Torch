@@ -1,6 +1,9 @@
 package gotorch
 
-import "math"
+import (
+	"fmt"
+	"math"
+)
 
 type SoftmaxOp struct {
 	Dim int
@@ -71,12 +74,16 @@ type HSPath struct {
 	Directions []float32
 }
 type HierarchicalSoftmax struct {
-	Nodes []*HSNode
-	Paths map[int]HSPath
+	Nodes     []*HSNode
+	Paths     map[int]HSPath
+	hiddenDim int
 }
 
 func NewHierarchicalSoftmax(vocabSize, hiddenDim int) *HierarchicalSoftmax {
-	hs := &HierarchicalSoftmax{Nodes: make([]*HSNode, vocabSize-1), Paths: make(map[int]HSPath)}
+	if vocabSize <= 0 || hiddenDim <= 0 {
+		panic(fmt.Sprintf("NewHierarchicalSoftmax: expected positive vocabulary and hidden dimensions, got %d and %d", vocabSize, hiddenDim))
+	}
+	hs := &HierarchicalSoftmax{hiddenDim: hiddenDim, Nodes: make([]*HSNode, vocabSize-1), Paths: make(map[int]HSPath)}
 	for i := 0; i < vocabSize-1; i++ {
 		hs.Nodes[i] = &HSNode{ID: i, Weight: NewTensor(nil, []int{1, hiddenDim}, true)}
 	}
@@ -130,17 +137,18 @@ func (op HSLossOp) Backward(t *Tensor) {
 			score += nodeData[k] * hiddenData[k]
 		}
 
-		prob := 1.0 / (1.0 + math.Exp(float64(-score)))
-
-		grad := (float32(prob) - path.Directions[i]) * scale
+		direction := float64(path.Directions[i])
+		grad := float32((1-direction)/(1+math.Exp(-float64(score)))-
+			direction/(1+math.Exp(float64(score)))) * scale
 
 		if node.Weight.ReqGrad {
+			weightBackend := resolveBackend(node.Weight)
 			nodeGradStorage := node.Weight.ensureGradStorage(shapeSize(node.Weight.Shape))
 			nodeGrad := make([]float32, len(nodeData))
 			for k := range nodeData {
 				nodeGrad[k] = grad * hiddenData[k]
 			}
-			backend.AddInPlace(nodeGradStorage, backend.CopyToDevice(nodeGrad))
+			weightBackend.AddInPlace(nodeGradStorage, weightBackend.CopyToDevice(nodeGrad))
 		}
 
 		if hidden.ReqGrad {
@@ -154,24 +162,26 @@ func (op HSLossOp) Backward(t *Tensor) {
 }
 
 func HSLoss(hs *HierarchicalSoftmax, hidden *Tensor, targetID int) *Tensor {
+	path, ok := hs.Paths[targetID]
+	if !ok {
+		panic(fmt.Sprintf("HSLoss: unknown target %d", targetID))
+	}
 	backend := resolveBackend(hidden)
 	hiddenData := hidden.Data()
-	path := hs.Paths[targetID]
+	if hs.hiddenDim > 0 && len(hiddenData) != hs.hiddenDim {
+		panic(fmt.Sprintf("HSLoss: got %d hidden values, want %d", len(hiddenData), hs.hiddenDim))
+	}
 	loss := 0.0
 	for i, node := range path.Nodes {
 		nodeData := node.Weight.Data()
+		if len(hiddenData) != len(nodeData) {
+			panic(fmt.Sprintf("HSLoss: got %d hidden values, want %d", len(hiddenData), len(nodeData)))
+		}
 		var score float32
 		for k := range hiddenData {
 			score += nodeData[k] * hiddenData[k]
 		}
-
-		prob := 1.0 / (1.0 + math.Exp(float64(-score)))
-
-		if path.Directions[i] == 1.0 {
-			loss -= math.Log(prob + 1e-9)
-		} else {
-			loss -= math.Log(1.0 - prob + 1e-9)
-		}
+		loss += binaryLogitLoss(float64(score), float64(path.Directions[i]))
 	}
 	res := NewTensorWithBackend([]float32{float32(loss)}, []int{1}, true, backend)
 	res.Op = HSLossOp{HS: hs, Target: targetID}

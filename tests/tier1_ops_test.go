@@ -439,3 +439,34 @@ func TestClassificationWithLargeCommonLogit(t *testing.T) {
 		requireCloseSlice(t, "log softmax gradient", logits.Grad(), []float32{0.5, -0.5}, 1e-6)
 	}
 }
+
+func TestHierarchicalSoftmaxConfidentWrongBranch(t *testing.T) {
+	hs := gotorch.NewHierarchicalSoftmax(2, 1)
+	hs.Nodes[0].Weight.Data()[0] = 100
+	hidden := gotorch.NewTensor([]float32{1}, []int{1}, true)
+	loss := gotorch.HSLoss(hs, hidden, 1)
+	requireCloseSlice(t, "wrong branch loss", loss.Data(), []float32{100}, 1e-6)
+	loss.Backward()
+	requireCloseSlice(t, "hidden gradient", hidden.Grad(), []float32{100}, 1e-6)
+	requireCloseSlice(t, "weight gradient", hs.Nodes[0].Weight.Grad(), []float32{1}, 1e-6)
+}
+
+func TestHierarchicalSoftmaxRejectsInvalidInput(t *testing.T) {
+	hs := gotorch.NewHierarchicalSoftmax(2, 2)
+	for _, tc := range []struct {
+		name          string
+		width, target int
+	}{
+		{"unknown target", 2, 2},
+		{"wrong hidden width", 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Fatal("expected invalid HSLoss input to panic")
+				}
+			}()
+			gotorch.HSLoss(hs, gotorch.NewTensor(nil, []int{tc.width}, false), tc.target)
+		})
+	}
+}

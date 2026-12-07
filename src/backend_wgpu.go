@@ -87,14 +87,8 @@ func (s *WebGPUStorage) syncToHost() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	pending, err := s.staging.MapAsync(wgpu.MapModeRead, 0, byteSize)
-	if err != nil {
-		panic(fmt.Sprintf("wgpu: MapAsync failed: %v", err))
-	}
-	defer pending.Release()
-
-	if err := pending.Wait(ctx); err != nil {
-		panic(fmt.Sprintf("wgpu: MapAsync Wait failed: %v", err))
+	if err := s.staging.Map(ctx, wgpu.MapModeRead, 0, byteSize); err != nil {
+		panic(fmt.Sprintf("wgpu: map readback buffer: %v", err))
 	}
 
 	rng, err := s.staging.MappedRange(0, byteSize)
@@ -127,7 +121,7 @@ type WebGPUBackend struct {
 	mu        sync.Mutex
 }
 
-// NewWebGPUBackend creates a new WebGPU backend with an existing device.
+// NewWebGPUBackend creates a backend with an existing compute-capable device.
 func NewWebGPUBackend(device *wgpu.Device) *WebGPUBackend {
 	return &WebGPUBackend{
 		device:    device,
@@ -163,6 +157,12 @@ func NewWebGPUBackendAuto() (Backend, error) {
 	if err != nil {
 		instance.Release()
 		return nil, fmt.Errorf("wgpu: RequestAdapter: %w", err)
+	}
+
+	if !adapter.DownlevelCapabilities().Flags.Contains(gputypes.DownlevelFlagsComputeShaders) {
+		adapter.Release()
+		instance.Release()
+		return nil, fmt.Errorf("wgpu: selected adapter does not support compute shaders")
 	}
 
 	device, err := adapter.RequestDevice(nil)

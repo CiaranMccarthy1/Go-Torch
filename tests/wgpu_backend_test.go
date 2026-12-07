@@ -226,3 +226,24 @@ func TestWGPU_IntegrationForwardBackward(t *testing.T) {
 		}
 	}
 }
+
+func TestWGPU_ClippedAdamMatchesCPU(t *testing.T) {
+	gpu := getGPUBackend(t)
+	cpuParam := gotorch.NewTensorWithBackend(nil, []int{2}, true, &gotorch.NativeBackend{})
+	gpuParam := gotorch.NewTensorWithBackend(nil, []int{2}, true, gpu)
+	cpuParams, gpuParams := []*gotorch.Tensor{cpuParam}, []*gotorch.Tensor{gpuParam}
+	cpuAdam := gotorch.NewAdam(cpuParams, 0.1, 0, 0, 0)
+	gpuAdam := gotorch.NewAdam(gpuParams, 0.1, 0, 0, 0)
+	for step, grad := range [][]float32{{3, 4}, {-80, 60}} {
+		cpuParam.SetGrad(grad)
+		gpuParam.SetGrad(grad)
+		gotorch.ClipGradNorm(cpuParams, 2)
+		gotorch.ClipGradNorm(gpuParams, 2)
+		cpuAdam.Step()
+		gpuAdam.Step()
+		requireCloseSlice(t, "clipped Adam step", gpuParam.Data(), cpuParam.Data(), 1e-5)
+		if math.IsNaN(float64(gpuParam.Data()[0])) || math.IsNaN(float64(gpuParam.Data()[1])) {
+			t.Fatalf("step %d produced NaN", step+1)
+		}
+	}
+}

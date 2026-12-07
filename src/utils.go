@@ -15,8 +15,9 @@ func Transpose(t *Tensor) *Tensor {
 	return res
 }
 
+// ClipGradNorm returns the pre-clip norm, or +Inf if it exceeds float32 range.
 func ClipGradNorm(tensors []*Tensor, maxNorm float32) float32 {
-	if maxNorm <= 0 {
+	if maxNorm <= 0 || math.IsNaN(float64(maxNorm)) {
 		panic("maxNorm must be positive")
 	}
 
@@ -30,38 +31,30 @@ func ClipGradNorm(tensors []*Tensor, maxNorm float32) float32 {
 			if !isFinite32(g) {
 				panic("non-finite gradient in ClipGradNorm")
 			}
-			sum += float64(g * g)
+			sum += float64(g) * float64(g)
 		}
 	}
 
-	if math.IsNaN(sum) || math.IsInf(sum, 0) {
-		panic("non-finite norm in ClipGradNorm")
+	norm := math.Sqrt(sum)
+	if norm <= float64(maxNorm) {
+		return float32(norm)
 	}
-
-	norm := float32(math.Sqrt(sum))
-	if norm == 0 || norm <= maxNorm {
-		return norm
-	}
-	if !isFinite32(norm) {
-		panic("non-finite norm in ClipGradNorm")
-	}
-
-	scale := maxNorm / norm
-	if !isFinite32(scale) {
-		panic("non-finite scale in ClipGradNorm")
-	}
+	scale := float64(maxNorm) / norm
 
 	for _, t := range tensors {
 		if t == nil || t.gradStorage == nil {
 			continue
 		}
-		gradData := t.gradStorage.Data()
+		backend := resolveBackend(t)
+		gradData := backend.CopyToHost(t.gradStorage)
+		scaled := make([]float32, len(gradData))
 		for i, g := range gradData {
-			gradData[i] = g * scale
+			scaled[i] = float32(float64(g) * scale)
 		}
+		t.gradStorage = backend.CopyToDevice(scaled)
 	}
 
-	return norm
+	return float32(norm)
 }
 
 // ZeroGradAll clears gradients on every tensor in the list.

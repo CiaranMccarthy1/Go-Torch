@@ -18,3 +18,13 @@ func TestClipGradNormScales(t *testing.T) {
 
 	requireCloseSlice(t, "clip grad", param.Grad(), []float32{1.2, 1.6, 0, 0}, 1e-6)
 }
+
+func TestClipGradNormLargeFiniteGradient(t *testing.T) {
+	param := gotorch.NewTensor(nil, []int{1}, true)
+	const g float32 = 1e20
+	param.SetGrad([]float32{g})
+	if norm := gotorch.ClipGradNorm([]*gotorch.Tensor{param}, 2); norm != g {
+		t.Fatalf("unexpected norm: got %g, want %g", norm, g)
+	}
+	requireCloseSlice(t, "clipped large gradient", param.Grad(), []float32{2}, 1e-6)
+}
