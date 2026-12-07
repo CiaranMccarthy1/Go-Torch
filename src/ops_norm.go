@@ -155,6 +155,11 @@ func (bn *BatchNorm) Forward(x *Tensor) *Tensor {
 	return Add(Mul(hat, wB), bB)
 }
 
+// CheckpointBuffers returns the running statistics used for evaluation.
+func (bn *BatchNorm) CheckpointBuffers() [][]float32 {
+	return [][]float32{bn.RunningMean, bn.RunningVar}
+}
+
 // Parameters returns weight and bias. Running stats are buffers, not params.
 func (bn *BatchNorm) Parameters() []*Tensor {
 	return []*Tensor{bn.Weight, bn.Bias}

@@ -421,3 +421,21 @@ func TestClassifierEndToEnd(t *testing.T) {
 		t.Fatalf("classifier loss too high: %f", last)
 	}
 }
+
+func TestClassificationWithLargeCommonLogit(t *testing.T) {
+	logTwo := float32(math.Log(2))
+	for _, offset := range []float32{0, 1e8} {
+		logits := gotorch.NewTensor([]float32{offset, offset}, []int{2}, true)
+		loss := gotorch.CrossEntropyLoss(logits, []int{0})
+		requireCloseSlice(t, "cross entropy", loss.Data(), []float32{logTwo}, 1e-6)
+		loss.Backward()
+		requireCloseSlice(t, "cross entropy gradient", logits.Grad(), []float32{-0.5, 0.5}, 1e-6)
+
+		logits.ZeroGrad()
+		logProbs := gotorch.LogSoftmax(logits)
+		requireCloseSlice(t, "log probabilities", logProbs.Data(), []float32{-logTwo, -logTwo}, 1e-6)
+		logProbs.SetGrad([]float32{1, 0})
+		logProbs.Backward()
+		requireCloseSlice(t, "log softmax gradient", logits.Grad(), []float32{0.5, -0.5}, 1e-6)
+	}
+}

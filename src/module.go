@@ -194,12 +194,20 @@ func (m *FuncModule) Parameters() []*Tensor {
 	return nil
 }
 
-// Binary layout: [magic "GTR1"][u32 count] per param: [u32 rank][rank x u32 dim][u32 len][len x f32 LE]
+// Checkpoints store a magic and u32 count, then rank, dimensions, and values per record.
+// GTR2 uses the same encoding as GTR1 and appends persistent buffers after parameters.
 
-var modelMagic = []byte{'G', 'T', 'R', '1'}
+const (
+	modelMagic  = "GTR1"
+	moduleMagic = "GTR2"
+)
 
 // SaveParams atomically replaces path with parameters in row-major float32 LE.
 func SaveParams(path string, params []*Tensor) error {
+	return saveParams(path, modelMagic, params)
+}
+
+func saveParams(path, magic string, params []*Tensor) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".gotorch-*")
 	if err != nil {
 		return err
@@ -210,7 +218,7 @@ func SaveParams(path string, params []*Tensor) error {
 	if uint64(len(params)) > math.MaxUint32 {
 		return fmt.Errorf("too many parameters")
 	}
-	if _, err := f.Write(modelMagic); err != nil {
+	if _, err := f.WriteString(magic); err != nil {
 		return err
 	}
 	if err := binary.Write(f, binary.LittleEndian, uint32(len(params))); err != nil {
@@ -269,6 +277,10 @@ func checkpointParamSize(p *Tensor) (int, error) {
 
 // LoadParams replaces parameter storage only after the entire file is validated.
 func LoadParams(path string, params []*Tensor) error {
+	return loadParams(path, params, nil)
+}
+
+func loadParams(path string, params, buffers []*Tensor) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -279,7 +291,14 @@ func LoadParams(path string, params []*Tensor) error {
 	if _, err := io.ReadFull(f, magic[:]); err != nil {
 		return fmt.Errorf("read checkpoint magic: %w", err)
 	}
-	if string(magic[:]) != string(modelMagic) {
+	switch string(magic[:]) {
+	case modelMagic:
+	case moduleMagic:
+		if len(buffers) == 0 {
+			return fmt.Errorf("checkpoint requires a module with persistent buffers")
+		}
+		params = append(append([]*Tensor(nil), params...), buffers...)
+	default:
 		return fmt.Errorf("not a go-torch model file")
 	}
 	readUint32 := func() (uint32, error) {
@@ -346,10 +365,53 @@ func LoadParams(path string, params []*Tensor) error {
 	return nil
 }
 
-func SaveModule(path string, m Module) error {
-	return SaveParams(path, m.Parameters())
+type checkpointBufferProvider interface {
+	CheckpointBuffers() [][]float32
 }
 
+// CheckpointBuffers returns writable persistent state in checkpoint order.
+func (s *Sequential) CheckpointBuffers() [][]float32 {
+	var buffers [][]float32
+	for _, layer := range s.Layers {
+		if state, ok := layer.(checkpointBufferProvider); ok {
+			buffers = append(buffers, state.CheckpointBuffers()...)
+		}
+	}
+	return buffers
+}
+
+func moduleBuffers(m Module) ([][]float32, []*Tensor) {
+	state, ok := m.(checkpointBufferProvider)
+	if !ok {
+		return nil, nil
+	}
+	buffers := state.CheckpointBuffers()
+	tensors := make([]*Tensor, len(buffers))
+	for i, data := range buffers {
+		tensors[i] = NewTensorWithBackend(data, []int{len(data)}, false, &NativeBackend{})
+	}
+	return buffers, tensors
+}
+
+// SaveModule saves parameters and any persistent buffers exposed by the module.
+func SaveModule(path string, m Module) error {
+	_, buffers := moduleBuffers(m)
+	params := m.Parameters()
+	if len(buffers) == 0 {
+		return SaveParams(path, params)
+	}
+	params = append(append([]*Tensor(nil), params...), buffers...)
+	return saveParams(path, moduleMagic, params)
+}
+
+// LoadModule restores a module checkpoint or loads parameters from a legacy file.
 func LoadModule(path string, m Module) error {
-	return LoadParams(path, m.Parameters())
+	buffers, tensors := moduleBuffers(m)
+	if err := loadParams(path, m.Parameters(), tensors); err != nil {
+		return err
+	}
+	for i, data := range buffers {
+		copy(data, tensors[i].Data())
+	}
+	return nil
 }

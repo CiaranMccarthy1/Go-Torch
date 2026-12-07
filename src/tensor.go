@@ -3,13 +3,14 @@ package gotorch
 import "fmt"
 
 type Tensor struct {
-	storage     TensorStorage
-	gradStorage TensorStorage
-	Shape       []int
-	Parents     []*Tensor
-	Op          Operation
-	ReqGrad     bool
-	Backend     Backend
+	storage      TensorStorage
+	gradStorage  TensorStorage
+	backwardSeed TensorStorage
+	Shape        []int
+	Parents      []*Tensor
+	Op           Operation
+	ReqGrad      bool
+	Backend      Backend
 }
 
 func NewTensor(data []float32, shape []int, reqGrad bool) *Tensor {
@@ -85,6 +86,9 @@ func (t *Tensor) Grad() []float32 {
 
 func (t *Tensor) SetGrad(data []float32) {
 	t.gradStorage = t.ensureBackend().CopyToDevice(data)
+	if t.Op != nil {
+		t.backwardSeed = t.gradStorage
+	}
 }
 
 func (t *Tensor) ensureGradStorage(size int) TensorStorage {
@@ -95,6 +99,7 @@ func (t *Tensor) ensureGradStorage(size int) TensorStorage {
 }
 
 func (t *Tensor) ZeroGrad() {
+	t.backwardSeed = nil
 	if t.gradStorage != nil {
 		t.ensureBackend().ZeroBuffer(t.gradStorage)
 	}

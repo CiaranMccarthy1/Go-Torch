@@ -958,3 +958,70 @@ func TestCheckpointFailedLoadPreservesParameters(t *testing.T) {
 		})
 	}
 }
+
+func TestBatchNormModuleCheckpoint(t *testing.T) {
+	bn := gotorch.NewBatchNorm(2)
+	model := gotorch.NewSequential(gotorch.NewSequential(bn))
+	x := gotorch.NewTensor([]float32{2, 4, 10, 16}, []int{2, 2}, false)
+	model.Forward(x)
+	gotorch.Eval(model)
+	want := model.Forward(x).Data()
+
+	freshBN := gotorch.NewBatchNorm(2)
+	fresh := gotorch.NewSequential(gotorch.NewSequential(freshBN))
+	gotorch.Eval(fresh)
+	path := filepath.Join(t.TempDir(), "batchnorm.gtr")
+	if err := gotorch.SaveModule(path, model); err != nil {
+		t.Fatal(err)
+	}
+	if err := gotorch.LoadModule(path, fresh); err != nil {
+		t.Fatal(err)
+	}
+	requireCloseSlice(t, "eval after reload", fresh.Forward(x).Data(), want, 1e-6)
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	freshBN.Weight.Data()[0] = 7
+	freshBN.RunningMean[0] = 11
+	if err := os.WriteFile(path, raw[:len(raw)-1], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := gotorch.LoadModule(path, fresh); err == nil {
+		t.Fatal("expected truncated running variance to fail loading")
+	}
+	if freshBN.Weight.Data()[0] != 7 || freshBN.RunningMean[0] != 11 {
+		t.Fatal("failed module load changed destination state")
+	}
+
+	if err := gotorch.SaveParams(path, model.Parameters()); err != nil {
+		t.Fatal(err)
+	}
+	if err := gotorch.LoadModule(path, fresh); err != nil {
+		t.Fatal(err)
+	}
+	if freshBN.Weight.Data()[0] != 1 || freshBN.RunningMean[0] != 11 {
+		t.Fatal("legacy checkpoint should restore weights and preserve running statistics")
+	}
+}
+
+func TestBackwardReusesGraphWithoutStaleGradients(t *testing.T) {
+	x := gotorch.NewTensor([]float32{2}, []int{1}, true)
+	shared := gotorch.Scale(x, 2)
+	loss := gotorch.Add(shared, gotorch.Scale(shared, 2))
+	loss.Backward()
+	loss.Backward()
+	requireCloseSlice(t, "two backward passes", x.Grad(), []float32{12}, 0)
+
+	gotorch.Scale(shared, 4).Backward()
+	requireCloseSlice(t, "different loss, shared intermediate", x.Grad(), []float32{20}, 0)
+
+	shared.Backward()
+	requireCloseSlice(t, "former intermediate used as scalar root", x.Grad(), []float32{22}, 0)
+
+	shared.SetGrad([]float32{3})
+	loss.Backward()
+	shared.Backward()
+	requireCloseSlice(t, "explicit root seed survives another traversal", x.Grad(), []float32{34}, 0)
+}

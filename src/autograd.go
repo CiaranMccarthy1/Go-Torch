@@ -7,6 +7,9 @@ type Operation interface {
 }
 
 func (t *Tensor) Backward() {
+	if t.Op != nil {
+		t.gradStorage = t.backwardSeed
+	}
 	if t.gradStorage == nil {
 		isScalar := len(t.Shape) == 0 || (len(t.Shape) == 1 && t.Shape[0] == 1)
 
@@ -17,7 +20,7 @@ func (t *Tensor) Backward() {
 				t.Shape,
 			))
 		}
-		t.SetGrad([]float32{1.0})
+		t.gradStorage = t.ensureBackend().CopyToDevice([]float32{1})
 	}
 	order := []*Tensor{}
 	visited := make(map[*Tensor]bool)
@@ -32,9 +35,15 @@ func (t *Tensor) Backward() {
 		}
 	}
 	build(t)
+	// Intermediate gradients belong to this traversal. Leaf gradients accumulate.
+	for _, node := range order {
+		if node != t && node.Op != nil {
+			node.gradStorage = nil
+		}
+	}
 	for i := len(order) - 1; i >= 0; i-- {
 		node := order[i]
-		if node.Op != nil {
+		if node.Op != nil && node.gradStorage != nil {
 			node.Op.Backward(node)
 		}
 	}

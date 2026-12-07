@@ -379,9 +379,9 @@ func (b *NativeBackend) LogSoftmaxForward(a TensorStorage, shape []int, dim int)
 			for j := 0; j < n; j++ {
 				sum += float32(math.Exp(float64(data[base+j*inner] - maxVal)))
 			}
-			lse := maxVal + float32(math.Log(float64(sum)))
+			logSum := float32(math.Log(float64(sum)))
 			for j := 0; j < n; j++ {
-				out[base+j*inner] = data[base+j*inner] - lse
+				out[base+j*inner] = (data[base+j*inner] - maxVal) - logSum
 			}
 		}
 	})

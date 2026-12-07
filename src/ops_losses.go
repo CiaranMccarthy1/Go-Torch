@@ -78,8 +78,7 @@ func CrossEntropyLoss(logits *Tensor, targets []int, reduction ...string) *Tenso
 		for _, v := range row {
 			sum += float32(math.Exp(float64(v - maxVal)))
 		}
-		lse := maxVal + float32(math.Log(float64(sum)))
-		losses[n] = lse - row[targets[n]]
+		losses[n] = (maxVal - row[targets[n]]) + float32(math.Log(float64(sum)))
 	}
 
 	var outData []float32
